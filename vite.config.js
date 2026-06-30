@@ -8,10 +8,6 @@ function mailWorkflowApiPlugin() {
     name: "mail-workflow-api",
     configResolved(resolvedConfig) {
       const env = loadEnv(resolvedConfig.mode, resolvedConfig.root, "");
-      const workflowBaseUrl = env.WORKFLOW_BASE_URL || env.VITE_WORKFLOW_BASE_URL || "";
-      const workflowRunPath =
-        env.WORKFLOW_RUN_PATH || env.VITE_WORKFLOW_RUN_PATH || "/api/workflows/f3a5cafb-b9dc-4216-adcc-a0c0694a3dd6/run";
-      const workflowStatusPath = env.WORKFLOW_STATUS_PATH || env.VITE_WORKFLOW_STATUS_PATH || "/api/workflows/status";
       const mailMonitorBaseUrl = env.MAIL_MONITOR_BASE_URL || env.VITE_MAIL_MONITOR_BASE_URL || "";
       const mailUnreadPath = env.MAIL_UNREAD_PATH || env.VITE_MAIL_UNREAD_PATH || "/api/mail/unread";
 
@@ -23,17 +19,8 @@ function mailWorkflowApiPlugin() {
         graphScope: env.GRAPH_SCOPE || env.VITE_GRAPH_SCOPE || "https://graph.microsoft.com/.default",
         mailUnreadUrl: env.MAIL_UNREAD_URL || env.VITE_MAIL_UNREAD_URL || buildUrl(mailMonitorBaseUrl, mailUnreadPath),
         mailMonitorToken: env.MAIL_MONITOR_TOKEN || env.VITE_MAIL_MONITOR_TOKEN || "",
-        workflowRunUrl:
-          env.WORKFLOW_RUN_URL ||
-          env.VITE_WORKFLOW_RUN_URL ||
-          buildUrl(workflowBaseUrl, workflowRunPath) ||
-          "https://dev-v2.zentis.ai/api/workflows/f3a5cafb-b9dc-4216-adcc-a0c0694a3dd6/run",
-        workflowStatusUrl:
-          env.WORKFLOW_STATUS_URL ||
-          env.VITE_WORKFLOW_STATUS_URL ||
-          buildUrl(workflowBaseUrl, workflowStatusPath) ||
-          "https://dev-v2.zentis.ai/api/workflows/status",
-        workflowToken: env.WORKFLOW_TOKEN || env.VITE_WORKFLOW_TOKEN || "",
+        zentisBaseUrl: env.ZENTIS_BASE_URL || env.VITE_ZENTIS_BASE_URL || env.WORKFLOW_BASE_URL || "https://dev-v2.zentis.ai",
+        zentisToken: env.ZENTIS_TOKEN || env.VITE_ZENTIS_TOKEN || env.WORKFLOW_TOKEN || env.VITE_WORKFLOW_TOKEN || "",
       };
     },
     configureServer(server) {
@@ -58,15 +45,8 @@ function registerApiRoutes(middlewares, getConfig) {
         return;
       }
 
-      if (req.method === "POST" && req.url.startsWith("/api/workflow/run")) {
-        const body = await readJsonBody(req);
-        await handleWorkflowRun(res, getConfig(), body.mail);
-        return;
-      }
-
-      if (req.method === "GET" && req.url.startsWith("/api/workflow/status")) {
-        const url = new URL(req.url, "http://localhost");
-        await handleWorkflowStatus(res, getConfig(), url.searchParams.get("run_ids") || "");
+      if (req.url.startsWith("/api/workflows/")) {
+        await handleZentisWorkflow(req, res, getConfig());
         return;
       }
 
@@ -127,63 +107,29 @@ async function getGraphToken(config) {
   return data.access_token;
 }
 
-async function handleWorkflowRun(res, config, mail) {
-  validateConfig(config, ["workflowRunUrl"]);
+async function handleZentisWorkflow(req, res, config) {
+  validateConfig(config, ["zentisBaseUrl"]);
 
-  if (!mail) {
-    sendJson(res, 400, { message: "Missing mail payload." });
+  if (!["GET", "POST"].includes(req.method)) {
+    sendJson(res, 405, { message: "Method not allowed." });
     return;
   }
 
-  const headers = { "Content-Type": "application/json" };
-  if (config.workflowToken) {
-    headers.Authorization = `Bearer ${config.workflowToken}`;
-  }
-
-  const response = await fetch(config.workflowRunUrl, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(buildWorkflowPayload(mail)),
-  });
-  await forwardJsonResponse(res, response, "Workflow run request failed");
-}
-
-async function handleWorkflowStatus(res, config, runIds) {
-  validateConfig(config, ["workflowStatusUrl"]);
-
-  if (!runIds) {
-    sendJson(res, 400, { message: "Missing run_ids query parameter." });
-    return;
-  }
-
+  const url = new URL(req.url, "http://localhost");
   const headers = {};
-  if (config.workflowToken) {
-    headers.Authorization = `Bearer ${config.workflowToken}`;
+  if (req.headers["content-type"]) {
+    headers["Content-Type"] = req.headers["content-type"];
+  }
+  if (config.zentisToken) {
+    headers.Authorization = `Bearer ${config.zentisToken}`;
   }
 
-  const response = await fetch(`${config.workflowStatusUrl}?run_ids=${encodeURIComponent(runIds)}`, {
+  const response = await fetch(`${config.zentisBaseUrl}${url.pathname}${url.search}`, {
+    method: req.method,
     headers,
+    body: req.method === "POST" ? await readRequestBody(req) : undefined,
   });
-  await forwardJsonResponse(res, response, "Workflow status request failed");
-}
-
-function buildWorkflowPayload(mail) {
-  return {
-    batch_config: {
-      source_type: "manual",
-      base_url: "",
-      endpoint: "",
-      query: "",
-      response_path: "results",
-      database: "",
-      collection: "",
-      mongo_filter: "",
-      record_limit: 0,
-      headers: [],
-      manual_data: mail,
-    },
-    input_data: null,
-  };
+  await forwardJsonResponse(res, response, "Zentis workflow request failed");
 }
 
 function validateConfig(config, keys) {
@@ -228,24 +174,13 @@ function getUpstreamMessage(text, fallbackMessage, status) {
   }
 }
 
-function readJsonBody(req) {
+function readRequestBody(req) {
   return new Promise((resolve, reject) => {
     let body = "";
     req.on("data", (chunk) => {
       body += chunk;
     });
-    req.on("end", () => {
-      if (!body) {
-        resolve({});
-        return;
-      }
-
-      try {
-        resolve(JSON.parse(body));
-      } catch (error) {
-        reject(Object.assign(new Error("Request body must be valid JSON."), { statusCode: 400 }));
-      }
-    });
+    req.on("end", () => resolve(body));
     req.on("error", reject);
   });
 }
@@ -264,4 +199,26 @@ function buildUrl(baseUrl, path) {
 
 export default defineConfig({
   plugins: [react(), mailWorkflowApiPlugin()],
+
+  server: {
+    host: "0.0.0.0",
+    allowedHosts: [
+      "unenergetically-civilisatory-arline.ngrok-free.dev",
+      "localhost",
+      "127.0.0.1",
+      ".ngrok-free.app", // Allow all ngrok free domains
+      ".ngrok.app",      // Allow paid ngrok domains
+    ],
+  },
+
+  preview: {
+    host: "0.0.0.0",
+    allowedHosts: [
+      "unenergetically-civilisatory-arline.ngrok-free.dev",
+      "localhost",
+      "127.0.0.1",
+      ".ngrok-free.app",
+      ".ngrok.app",
+    ],
+  },
 });

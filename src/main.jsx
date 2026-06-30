@@ -10,6 +10,8 @@ const stages = [
 ];
 
 const finalStatuses = new Set(["completed", "failed", "cancelled", "error"]);
+const workflowRunUrl = "/api/workflows/f3a5cafb-b9dc-4216-adcc-a0c0694a3dd6/run";
+const workflowStatusUrl = "/api/workflows/status";
 
 function App() {
   const [phase, setPhase] = useState("idle");
@@ -94,20 +96,6 @@ function App() {
     return data.value || [];
   }
 
-  // async function triggerWorkflow(mail) {
-  //   const response = await fetch("/api/workflow/run", {
-  //     method: "POST",
-  //     headers: { "Content-Type": "application/json" },
-  //     body: JSON.stringify({ mail }),
-  //   });
-
-  //   if (!response.ok) {
-  //     throw new Error(await getErrorMessage(response, "Workflow run request failed"));
-  //   }
-
-  //   return response.json();
-  // }
-
   async function triggerWorkflow(mails) {
     const payload = {
       batch_config: {
@@ -126,7 +114,7 @@ function App() {
       input_data: null,
     };
 
-    const response = await fetch("https://dev-v2.zentis.ai/api/workflows/f3a5cafb-b9dc-4216-adcc-a0c0694a3dd6/run", {
+    const response = await fetch(workflowRunUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -156,7 +144,7 @@ function App() {
   }
 
   async function pollWorkflowStatus(runIds) {
-    const response = await fetch(`/api/workflow/status?run_ids=${encodeURIComponent(runIds.join(","))}`);
+    const response = await fetch(`${workflowStatusUrl}?run_ids=${encodeURIComponent(runIds.join(","))}`);
 
     if (!response.ok) {
       throw new Error(await getErrorMessage(response, "Workflow status request failed"));
